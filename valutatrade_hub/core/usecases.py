@@ -4,7 +4,7 @@ This module implements:
 - user registration and login
 - portfolio loading/saving
 - buy/sell simulation
-- rate retrieval (cache + stub fallback)
+- rate retrieval (cache + TTL)
 
 Persistence is implemented using local JSON files under `data/`.
 """
@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
+
+from prettytable import PrettyTable
 
 from ..decorators import log_action
 from ..infra.database import DatabaseManager
@@ -96,7 +98,6 @@ def _load_rates_raw() -> dict:
         dict: Rates dict (possibly empty).
     """
     data = DatabaseManager().read(RATES_FILE, default={})
-    # Normalize legacy format to dict
     return data or {}
 
 
@@ -106,11 +107,10 @@ def _save_rates_raw(rates: dict) -> None:
     Args:
         rates: Rates dict to persist.
     """
-    # Persist in latest snapshot format if possible.
+
     if "pairs" in rates and isinstance(rates["pairs"], dict):
         DatabaseManager().write(RATES_FILE, rates)
     else:
-        # Backward-compat: wrap legacy flat keys under "pairs".
         pairs = {k: v for k, v in rates.items() if isinstance(v, dict) and "rate" in v}
         last_refresh = rates.get("last_refresh")
         DatabaseManager().write(RATES_FILE, {"pairs": pairs, "last_refresh": last_refresh})
@@ -416,8 +416,8 @@ def _resolve_rate_with_stub(frm: str, to: str) -> float | None:
 def get_rate(frm: str, to: str) -> RateInfo:
     """Get current conversion rate from one currency to another.
 
-    The function first tries to use cached values from `data/rates.json` if they are fresh.
-    Otherwise it falls back to stub rates and updates the cache.
+    The function uses cached values from `data/rates.json`.
+    If cache is missing or stale (TTL), it asks user to run `update-rates`.
 
     Args:
         frm: Source currency.
@@ -443,29 +443,24 @@ def get_rate(frm: str, to: str) -> RateInfo:
     ttl = max(0, settings.rates_ttl_seconds())
 
     cached = _extract_rate(rates_raw, frm, to)
-    if cached and is_rate_fresh(cached.updated_at, max_age=_seconds(ttl)):
-        return cached
+    if cached:
+        if is_rate_fresh(cached.updated_at, max_age=_seconds(ttl)):
+            return cached
+        updated = cached.updated_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S")
+        raise ApiRequestError(
+            f"Курс {frm}->{to} устарел (обновлено: {updated}). Выполните 'update-rates'."
+        )
 
     inv_cached = _extract_rate(rates_raw, to, frm)
-    if (
-        inv_cached
-        and is_rate_fresh(inv_cached.updated_at, max_age=_seconds(ttl))
-        and inv_cached.rate != 0
-    ):
-        return RateInfo(rate=1.0 / inv_cached.rate, updated_at=inv_cached.updated_at)
+    if inv_cached and inv_cached.rate != 0:
+        if is_rate_fresh(inv_cached.updated_at, max_age=_seconds(ttl)):
+            return RateInfo(rate=1.0 / inv_cached.rate, updated_at=inv_cached.updated_at)
+        updated = inv_cached.updated_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S")
+        raise ApiRequestError(
+            f"Курс {frm}->{to} устарел (обновлено: {updated}). Выполните 'update-rates'."
+        )
 
-    rate = _resolve_rate_with_stub(frm, to)
-    if rate is None:
-        raise ApiRequestError(f"Курс {frm}->{to} недоступен")
-
-    updated_at = now_utc()
-    _set_rate(rates_raw, frm, to, rate, updated_at)
-    if rate != 0:
-        _set_rate(rates_raw, to, frm, 1.0 / rate, updated_at)
-    rates_raw["last_refresh"] = format_dt(updated_at)
-    _save_rates_raw(rates_raw)
-
-    return RateInfo(rate=rate, updated_at=updated_at)
+    raise ApiRequestError(f"Курс {frm}->{to} недоступен. Выполните 'update-rates'.")
 
 
 def show_portfolio(base_currency: str = "USD") -> str:
@@ -488,8 +483,10 @@ def show_portfolio(base_currency: str = "USD") -> str:
     if not wallets:
         return f"Портфель пользователя '{portfolio.user.username}' пуст. Добавьте валюту через buy."
 
-    lines: list[str] = []
-    lines.append(f"Портфель пользователя '{portfolio.user.username}' (база: {base_currency}):")
+    table = PrettyTable()
+    table.field_names = ["Currency", "Balance", f"Value ({base_currency})"]
+    table.align = "r"
+    table.align["Currency"] = "l"
 
     total = 0.0
     for code in sorted(wallets.keys()):
@@ -500,14 +497,11 @@ def show_portfolio(base_currency: str = "USD") -> str:
             ri = get_rate(code, base_currency)
             value = w.balance * ri.rate
         total += value
-        line = f"- {code}: {w.balance:.4f}  -> {value:,.2f} {base_currency}".replace(
-            ",", " "
-        )
-        lines.append(line)
+        table.add_row([code, f"{w.balance:.4f}", f"{value:,.2f}".replace(",", " ")])
 
-    lines.append("---------------------------------")
-    lines.append(f"ИТОГО: {total:,.2f} {base_currency}".replace(",", " "))
-    return "\n".join(lines)
+    header = f"Портфель пользователя '{portfolio.user.username}' (база: {base_currency}):"
+    total_line = f"ИТОГО: {total:,.2f} {base_currency}".replace(",", " ")
+    return "\n".join([header, table.get_string(), total_line])
 
 
 @log_action("BUY", verbose=True)

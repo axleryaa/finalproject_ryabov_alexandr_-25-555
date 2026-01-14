@@ -9,6 +9,8 @@ from __future__ import annotations
 import argparse
 import sys
 
+from prettytable import PrettyTable
+
 from valutatrade_hub.core import usecases
 from valutatrade_hub.core.currencies import get_supported_currency_codes
 from valutatrade_hub.core.exceptions import (
@@ -180,7 +182,7 @@ def main(argv: list[str] | None = None) -> None:
             currency_filter = validate_currency_code(args.currency) if args.currency else None
             base_filter = validate_currency_code(args.base) if args.base else None
 
-            items: list[tuple[str, float, str]] = []
+            items: list[tuple[str, float, str, str]] = []
             for pair, info in pairs.items():
                 if not isinstance(info, dict):
                     continue
@@ -194,9 +196,10 @@ def main(argv: list[str] | None = None) -> None:
                 try:
                     rate = float(info["rate"])
                     updated_at = str(info.get("updated_at", ""))
+                    source = str(info.get("source", ""))
                 except Exception:
                     continue
-                items.append((pair, rate, updated_at))
+                items.append((pair, rate, updated_at, source))
 
             if not items:
                 if currency_filter:
@@ -216,8 +219,14 @@ def main(argv: list[str] | None = None) -> None:
                 print(f"Rates from cache (updated at {last_refresh}):")
             else:
                 print("Rates from cache:")
-            for pair, rate, _updated in items:
-                print(f"- {pair}: {rate}")
+
+            table = PrettyTable()
+            table.field_names = ["Pair", "Rate", "Updated at", "Source"]
+            table.align = "l"
+            table.align["Rate"] = "r"
+            for pair, rate, updated_at, source in items:
+                table.add_row([pair, rate, updated_at, source])
+            print(table.get_string())
             return
 
         raise RuntimeError("Неизвестная команда")
