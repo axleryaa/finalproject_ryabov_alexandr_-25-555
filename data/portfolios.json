@@ -1,0 +1,13 @@
+[
+  {
+    "user_id": 1,
+    "wallets": {
+      "USD": {
+        "balance": 7626.5116
+      },
+      "BTC": {
+        "balance": 0.04
+      }
+    }
+  }
+]

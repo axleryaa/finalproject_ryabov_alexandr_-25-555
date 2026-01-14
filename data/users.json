@@ -1,0 +1,9 @@
+[
+  {
+    "user_id": 1,
+    "username": "alice",
+    "hashed_password": "83e7bb577f6c5405f15dadbdbde081a5d4718e2448d471d0f1dcd3dd4a3a8d34",
+    "salt": "PRfuN0&Y",
+    "registration_date": "2026-01-14T07:17:44.545761+00:00"
+  }
+]
