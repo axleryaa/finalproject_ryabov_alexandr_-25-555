@@ -3,13 +3,16 @@
     "user_id": 1,
     "wallets": {
       "USD": {
-        "balance": 5545.1395
+        "balance": 5536.983843469649
       },
       "BTC": {
         "balance": 0.05
       },
       "ETH": {
         "balance": 0.4
+      },
+      "EUR": {
+        "balance": 7.0
       }
     }
   }

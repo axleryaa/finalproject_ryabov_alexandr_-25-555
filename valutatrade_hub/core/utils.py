@@ -19,7 +19,6 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-
 DATA_DIR_NAME = "data"
 
 
@@ -201,7 +200,7 @@ def validate_amount(amount: Any) -> float:
     Raises:
         ValueError: If amount is not a positive number.
     """
-    if not isinstance(amount, (int, float)) or isinstance(amount, bool):
+    if not isinstance(amount, int | float) or isinstance(amount, bool):
         raise ValueError("'amount' должен быть положительным числом")
     amount = float(amount)
     if amount <= 0:

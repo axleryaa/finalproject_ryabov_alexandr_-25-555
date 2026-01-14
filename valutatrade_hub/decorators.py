@@ -5,8 +5,9 @@ from __future__ import annotations
 import functools
 import inspect
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any, Callable, Optional, TypeVar, cast
+from typing import Any, TypeVar, cast
 
 from valutatrade_hub.core.models import TradeResult
 from valutatrade_hub.infra.database import DatabaseManager

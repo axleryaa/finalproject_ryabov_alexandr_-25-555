@@ -79,7 +79,10 @@ class CryptoCurrency(Currency):
 
     def get_display_info(self) -> str:
         """Return display info in expected format."""
-        return f"[CRYPTO] {self.code} — {self.name} (Algo: {self.algorithm}, MCAP: {self.market_cap:.2e})"
+        return (
+            f"[CRYPTO] {self.code} — {self.name} "
+            f"(Algo: {self.algorithm}, MCAP: {self.market_cap:.2e})"
+        )
 
 
 _REGISTRY: dict[str, Currency] = {

@@ -5,8 +5,9 @@ Implements a minimal JSON-based storage manager with safe write operations.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Optional, TypeVar
+from typing import Any, TypeVar
 
 from valutatrade_hub.core.utils import read_json, write_json
 from valutatrade_hub.infra.settings import SettingsLoader
@@ -17,9 +18,9 @@ T = TypeVar("T")
 class DatabaseManager:
     """Singleton manager for JSON storage."""
 
-    _instance: Optional["DatabaseManager"] = None
+    _instance: DatabaseManager | None = None
 
-    def __new__(cls) -> "DatabaseManager":
+    def __new__(cls) -> DatabaseManager:
         if cls._instance is None:
             cls._instance = super().__new__(cls)
             cls._instance._settings = SettingsLoader()

@@ -8,6 +8,9 @@ packages = [{ include = "valutatrade_hub" }]
 
 [tool.poetry.dependencies]
 python = "^3.12"
+requests = "^2.32.3"
+pydantic = "^2.10.4"
+pydantic-settings = "^2.7.1"
 
 [tool.poetry.group.dev.dependencies]
 ruff = "^0.9.2"

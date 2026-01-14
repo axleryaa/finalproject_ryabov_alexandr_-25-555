@@ -12,14 +12,14 @@ Persistence is implemented using local JSON files under `data/`.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import Any, Optional
+from typing import Any
 
-from .currencies import get_currency
-from .exceptions import ApiRequestError, InsufficientFundsError
-from .models import Portfolio, TradeResult, User
 from ..decorators import log_action
 from ..infra.database import DatabaseManager
 from ..infra.settings import SettingsLoader
+from .currencies import get_currency
+from .exceptions import ApiRequestError, InsufficientFundsError
+from .models import Portfolio, TradeResult, User
 from .utils import (
     RateInfo,
     format_dt,
@@ -33,7 +33,6 @@ from .utils import (
     validate_password,
     validate_username,
 )
-
 
 USERS_FILE = "users.json"
 PORTFOLIOS_FILE = "portfolios.json"
@@ -96,7 +95,9 @@ def _load_rates_raw() -> dict:
     Returns:
         dict: Rates dict (possibly empty).
     """
-    return DatabaseManager().read(RATES_FILE, default={})
+    data = DatabaseManager().read(RATES_FILE, default={})
+    # Normalize legacy format to dict
+    return data or {}
 
 
 def _save_rates_raw(rates: dict) -> None:
@@ -105,10 +106,17 @@ def _save_rates_raw(rates: dict) -> None:
     Args:
         rates: Rates dict to persist.
     """
-    DatabaseManager().write(RATES_FILE, rates)
+    # Persist in latest snapshot format if possible.
+    if "pairs" in rates and isinstance(rates["pairs"], dict):
+        DatabaseManager().write(RATES_FILE, rates)
+    else:
+        # Backward-compat: wrap legacy flat keys under "pairs".
+        pairs = {k: v for k, v in rates.items() if isinstance(v, dict) and "rate" in v}
+        last_refresh = rates.get("last_refresh")
+        DatabaseManager().write(RATES_FILE, {"pairs": pairs, "last_refresh": last_refresh})
 
 
-def _load_session_raw() -> Optional[dict]:
+def _load_session_raw() -> dict | None:
     """Load session info from storage.
 
     Returns:
@@ -134,7 +142,7 @@ def _clear_session() -> None:
     DatabaseManager().write(SESSION_FILE, {})
 
 
-def _find_user_by_username(users: list[dict], username: str) -> Optional[dict]:
+def _find_user_by_username(users: list[dict], username: str) -> dict | None:
     """Find user dict by username.
 
     Args:
@@ -151,7 +159,7 @@ def _find_user_by_username(users: list[dict], username: str) -> Optional[dict]:
     return None
 
 
-def _find_user_by_id(users: list[dict], user_id: int) -> Optional[dict]:
+def _find_user_by_id(users: list[dict], user_id: int) -> dict | None:
     """Find user dict by user_id."""
     for u in users:
         if int(u.get("user_id")) == int(user_id):
@@ -159,7 +167,7 @@ def _find_user_by_id(users: list[dict], user_id: int) -> Optional[dict]:
     return None
 
 
-def _find_portfolio_by_user_id(portfolios: list[dict], user_id: int) -> Optional[dict]:
+def _find_portfolio_by_user_id(portfolios: list[dict], user_id: int) -> dict | None:
     """Find portfolio dict by user_id."""
     for p in portfolios:
         if int(p.get("user_id")) == int(user_id):
@@ -174,7 +182,7 @@ def _next_user_id(users: list[dict]) -> int:
     return max(int(u.get("user_id", 0)) for u in users) + 1
 
 
-def _get_logged_in_user_id() -> Optional[int]:
+def _get_logged_in_user_id() -> int | None:
     """Return logged-in user id from session file."""
     session = _load_session_raw()
     if not session:
@@ -242,10 +250,18 @@ def register(username: str, password: str) -> str:
     initial_balance = settings.initial_usd_balance()
 
     portfolios = _load_portfolios_raw()
-    portfolios.append({"user_id": user_id, "wallets": {base_currency: {"balance": initial_balance}}})
+    portfolios.append(
+        {
+            "user_id": user_id,
+            "wallets": {base_currency: {"balance": initial_balance}},
+        }
+    )
     _save_portfolios_raw(portfolios)
 
-    return f"Пользователь '{username}' зарегистрирован (id={user_id}). Войдите: login --username {username} --password ****"
+    return (
+        f"Пользователь '{username}' зарегистрирован (id={user_id}). "
+        f"Войдите: login --username {username} --password ****"
+    )
 
 
 @log_action("LOGIN")
@@ -337,10 +353,14 @@ def _rate_key(frm: str, to: str) -> str:
     return f"{frm}_{to}"
 
 
-def _extract_rate(rates_raw: dict, frm: str, to: str) -> Optional[RateInfo]:
+def _extract_rate(rates_raw: dict, frm: str, to: str) -> RateInfo | None:
     """Extract rate info from raw rates dict."""
     key = _rate_key(frm, to)
-    entry = rates_raw.get(key)
+    pairs = rates_raw.get("pairs") if isinstance(rates_raw, dict) else None
+    if isinstance(pairs, dict):
+        entry = pairs.get(key)
+    else:
+        entry = rates_raw.get(key)
     if not isinstance(entry, dict):
         return None
     rate = entry.get("rate")
@@ -355,10 +375,19 @@ def _extract_rate(rates_raw: dict, frm: str, to: str) -> Optional[RateInfo]:
 
 def _set_rate(rates_raw: dict, frm: str, to: str, rate: float, updated_at: datetime) -> None:
     """Set rate in raw rates dict."""
-    rates_raw[_rate_key(frm, to)] = {"rate": float(rate), "updated_at": format_dt(updated_at)}
+    rates_raw.setdefault("pairs", {})
+    pairs = rates_raw["pairs"]
+    if not isinstance(pairs, dict):
+        pairs = {}
+        rates_raw["pairs"] = pairs
+    pairs[_rate_key(frm, to)] = {
+        "rate": float(rate),
+        "updated_at": format_dt(updated_at),
+        "source": "Stub",
+    }
 
 
-def _resolve_rate_with_stub(frm: str, to: str) -> Optional[float]:
+def _resolve_rate_with_stub(frm: str, to: str) -> float | None:
     """Resolve rate using stub table.
 
     Args:
@@ -418,7 +447,11 @@ def get_rate(frm: str, to: str) -> RateInfo:
         return cached
 
     inv_cached = _extract_rate(rates_raw, to, frm)
-    if inv_cached and is_rate_fresh(inv_cached.updated_at, max_age=_seconds(ttl)) and inv_cached.rate != 0:
+    if (
+        inv_cached
+        and is_rate_fresh(inv_cached.updated_at, max_age=_seconds(ttl))
+        and inv_cached.rate != 0
+    ):
         return RateInfo(rate=1.0 / inv_cached.rate, updated_at=inv_cached.updated_at)
 
     rate = _resolve_rate_with_stub(frm, to)
@@ -429,7 +462,6 @@ def get_rate(frm: str, to: str) -> RateInfo:
     _set_rate(rates_raw, frm, to, rate, updated_at)
     if rate != 0:
         _set_rate(rates_raw, to, frm, 1.0 / rate, updated_at)
-    rates_raw["source"] = "Stub"
     rates_raw["last_refresh"] = format_dt(updated_at)
     _save_rates_raw(rates_raw)
 
@@ -468,7 +500,10 @@ def show_portfolio(base_currency: str = "USD") -> str:
             ri = get_rate(code, base_currency)
             value = w.balance * ri.rate
         total += value
-        lines.append(f"- {code}: {w.balance:.4f}  -> {value:,.2f} {base_currency}".replace(",", " "))
+        line = f"- {code}: {w.balance:.4f}  -> {value:,.2f} {base_currency}".replace(
+            ",", " "
+        )
+        lines.append(line)
 
     lines.append("---------------------------------")
     lines.append(f"ИТОГО: {total:,.2f} {base_currency}".replace(",", " "))
@@ -513,11 +548,14 @@ def buy(currency: str, amount: Any, base_currency: str = "USD") -> TradeResult:
     cost = amount_f * rate_info.rate
 
     before = wallet.balance
-    usd_before = usd_wallet.balance
 
     if cost > 0:
         if usd_wallet.balance < cost:
-            raise InsufficientFundsError(available=usd_wallet.balance, required=cost, code=base_currency)
+            raise InsufficientFundsError(
+                available=usd_wallet.balance,
+                required=cost,
+                code=base_currency,
+            )
         usd_wallet.withdraw(cost)
     wallet.deposit(amount_f)
 
@@ -556,22 +594,6 @@ def sell(currency: str, amount: Any, base_currency: str = "USD") -> TradeResult:
         CurrencyNotFoundError: If currency code is not registered.
         ApiRequestError: If rate is unavailable.
     """
-    """Sell currency and receive base currency funds.
-
-    Selling decreases `currency` wallet balance and increases `base_currency` wallet balance
-    by `amount * rate`.
-
-    Args:
-        currency: Currency code to sell.
-        amount: Amount of currency to sell (> 0).
-        base_currency: Base currency to receive (default USD).
-
-    Returns:
-        TradeResult: Trade summary object.
-
-    Raises:
-        ValueError: If not logged in, invalid input, wallet missing, insufficient funds, or rate unavailable.
-    """
     currency = validate_currency_code(currency)
     base_currency = validate_currency_code(base_currency)
     get_currency(currency)
@@ -582,7 +604,8 @@ def sell(currency: str, amount: Any, base_currency: str = "USD") -> TradeResult:
     wallet = portfolio.get_wallet(currency)
     if wallet is None:
         raise ValueError(
-            f"У вас нет кошелька '{currency}'. Добавьте валюту: она создаётся автоматически при первой покупке."
+            f"У вас нет кошелька '{currency}'. "
+            "Добавьте валюту: она создаётся автоматически при первой покупке."
         )
 
     usd_wallet = portfolio.get_wallet(base_currency)
@@ -593,7 +616,6 @@ def sell(currency: str, amount: Any, base_currency: str = "USD") -> TradeResult:
     revenue = amount_f * rate_info.rate
 
     before = wallet.balance
-    usd_before = usd_wallet.balance
 
     wallet.withdraw(amount_f)
     usd_wallet.deposit(revenue)
@@ -628,13 +650,23 @@ def get_rate_text(frm: str, to: str) -> str:
     frm = validate_currency_code(frm)
     to = validate_currency_code(to)
 
+    def _fmt_rate(rate: float) -> str:
+        # Keep small rates readable (e.g. USD->BTC) and large rates compact (e.g. BTC->USD).
+        if rate == 0:
+            return "0"
+        if abs(rate) < 0.01:
+            return f"{rate:.8f}"
+        if abs(rate) < 1000:
+            return f"{rate:.6f}".rstrip("0").rstrip(".")
+        return f"{rate:,.2f}".replace(",", " ")
+
     ri = get_rate(frm, to)
     inv = get_rate(to, frm)
 
     updated = ri.updated_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S")
     lines = [
-        f"Курс {frm}->{to}: {ri.rate:.8f} (обновлено: {updated})",
-        f"Обратный курс {to}->{frm}: {inv.rate:,.2f}".replace(",", " "),
+        f"Курс {frm}->{to}: {_fmt_rate(ri.rate)} (обновлено: {updated})",
+        f"Обратный курс {to}->{frm}: {_fmt_rate(inv.rate)}",
     ]
     return "\n".join(lines)
 

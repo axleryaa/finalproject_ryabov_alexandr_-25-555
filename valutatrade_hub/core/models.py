@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Dict, Optional
 
+from .exceptions import InsufficientFundsError
 from .utils import (
     format_dt,
     parse_dt,
@@ -18,7 +18,6 @@ from .utils import (
     validate_password,
     validate_username,
 )
-from .exceptions import InsufficientFundsError
 
 
 class User:
@@ -146,7 +145,7 @@ class User:
         }
 
     @staticmethod
-    def from_json(data: dict) -> "User":
+    def from_json(data: dict) -> User:
         """Deserialize user from dict.
 
         Args:
@@ -197,7 +196,7 @@ class Wallet:
         Raises:
             ValueError: If balance is not a number or is negative.
         """
-        if not isinstance(value, (int, float)) or isinstance(value, bool):
+        if not isinstance(value, int | float) or isinstance(value, bool):
             raise ValueError("Баланс должен быть числом")
         value = float(value)
         if value < 0:
@@ -244,7 +243,7 @@ class Wallet:
         return {"balance": self.balance}
 
     @staticmethod
-    def from_json(currency_code: str, data: dict) -> "Wallet":
+    def from_json(currency_code: str, data: dict) -> Wallet:
         """Deserialize wallet from storage dict.
 
         Args:
@@ -266,7 +265,7 @@ class Portfolio:
         _wallets: Mapping of currency code to Wallet.
     """
 
-    def __init__(self, user: User, wallets: Optional[Dict[str, Wallet]] = None) -> None:
+    def __init__(self, user: User, wallets: dict[str, Wallet] | None = None) -> None:
         """Create portfolio.
 
         Args:
@@ -275,7 +274,7 @@ class Portfolio:
         """
         self._user = user
         self._user_id = user.user_id
-        self._wallets: Dict[str, Wallet] = wallets or {}
+        self._wallets: dict[str, Wallet] = wallets or {}
 
     @property
     def user(self) -> User:
@@ -288,7 +287,7 @@ class Portfolio:
         return self._user_id
 
     @property
-    def wallets(self) -> Dict[str, Wallet]:
+    def wallets(self) -> dict[str, Wallet]:
         """Return a copy of wallets mapping (read-only view)."""
         return dict(self._wallets)
 
@@ -311,7 +310,7 @@ class Portfolio:
         self._wallets[currency_code] = wallet
         return wallet
 
-    def get_wallet(self, currency_code: str) -> Optional[Wallet]:
+    def get_wallet(self, currency_code: str) -> Wallet | None:
         """Get wallet by currency code.
 
         Args:
@@ -323,7 +322,11 @@ class Portfolio:
         currency_code = validate_currency_code(currency_code)
         return self._wallets.get(currency_code)
 
-    def get_total_value(self, base_currency: str = "USD", exchange_rates: Optional[dict] = None) -> float:
+    def get_total_value(
+        self,
+        base_currency: str = "USD",
+        exchange_rates: dict | None = None,
+    ) -> float:
         """Calculate total portfolio value in base currency.
 
         Args:
@@ -363,7 +366,7 @@ class Portfolio:
         }
 
     @staticmethod
-    def from_json(user: User, data: dict) -> "Portfolio":
+    def from_json(user: User, data: dict) -> Portfolio:
         """Deserialize portfolio from storage dict.
 
         Args:

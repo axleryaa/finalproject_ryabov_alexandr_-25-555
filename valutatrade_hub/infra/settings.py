@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import tomllib
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from valutatrade_hub.core.utils import project_root
 
@@ -22,9 +22,9 @@ class SettingsLoader:
     The instance is a singleton within the process.
     """
 
-    _instance: Optional["SettingsLoader"] = None
+    _instance: SettingsLoader | None = None
 
-    def __new__(cls) -> "SettingsLoader":
+    def __new__(cls) -> SettingsLoader:
         if cls._instance is None:
             cls._instance = super().__new__(cls)
             cls._instance._data = {}
