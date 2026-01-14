@@ -10,6 +10,23 @@ import argparse
 import sys
 
 from valutatrade_hub.core import usecases
+from valutatrade_hub.core.currencies import get_supported_currency_codes
+from valutatrade_hub.core.exceptions import ApiRequestError, CurrencyNotFoundError, InsufficientFundsError
+from valutatrade_hub.logging_config import setup_logging
+
+
+def _format_trade(action: str, trade: usecases.TradeResult) -> str:
+    """Format TradeResult into a CLI-friendly message."""
+    est_label = "Оценочная стоимость" if action == "BUY" else "Оценочная выручка"
+    return "\n".join(
+        [
+            f"{'Покупка' if action == 'BUY' else 'Продажа'} выполнена: {trade.amount:.4f} {trade.currency} "
+            f"по курсу {trade.rate:,.2f} {trade.base_currency}/{trade.currency}".replace(",", " "),
+            "Изменения в портфеле:",
+            f"- {trade.currency}: было {trade.wallet_before:.4f} -> стало {trade.wallet_after:.4f}",
+            f"{est_label}: {trade.estimated_base_value:,.2f} {trade.base_currency}".replace(",", " "),
+        ]
+    )
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -56,6 +73,7 @@ def main(argv: list[str] | None = None) -> None:
     Raises:
         SystemExit: On invalid input or on business-level validation errors.
     """
+    setup_logging()
     parser = _build_parser()
     args = parser.parse_args(argv)
 
@@ -70,16 +88,31 @@ def main(argv: list[str] | None = None) -> None:
             print(usecases.show_portfolio(args.base))
             return
         if args.command == "buy":
-            print(usecases.buy(args.currency, args.amount))
+            trade = usecases.buy(args.currency, args.amount)
+            print(_format_trade("BUY", trade))
             return
         if args.command == "sell":
-            print(usecases.sell(args.currency, args.amount))
+            trade = usecases.sell(args.currency, args.amount)
+            print(_format_trade("SELL", trade))
             return
         if args.command == "get-rate":
             print(usecases.get_rate_text(args.from_currency, args.to_currency))
             return
 
         raise RuntimeError("Неизвестная команда")
+    except InsufficientFundsError as e:
+        print(str(e), file=sys.stderr)
+        raise SystemExit(1) from e
+    except CurrencyNotFoundError as e:
+        codes = ", ".join(get_supported_currency_codes())
+        print(str(e), file=sys.stderr)
+        print(f"Поддерживаемые коды: {codes}", file=sys.stderr)
+        print("Подсказка: project get-rate --help", file=sys.stderr)
+        raise SystemExit(1) from e
+    except ApiRequestError as e:
+        print(str(e), file=sys.stderr)
+        print("Повторите попытку позже или проверьте сеть/доступность Parser Service.", file=sys.stderr)
+        raise SystemExit(1) from e
     except ValueError as e:
         print(str(e), file=sys.stderr)
         raise SystemExit(1) from e

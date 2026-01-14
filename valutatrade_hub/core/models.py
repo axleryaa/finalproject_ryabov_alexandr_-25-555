@@ -18,6 +18,7 @@ from .utils import (
     validate_password,
     validate_username,
 )
+from .exceptions import InsufficientFundsError
 
 
 class User:
@@ -222,13 +223,15 @@ class Wallet:
             amount: Amount to withdraw (> 0).
 
         Raises:
-            ValueError: If amount is invalid or balance is insufficient.
+            ValueError: If amount is invalid.
+            InsufficientFundsError: If balance is insufficient.
         """
         amount = validate_amount(amount)
         if amount > self.balance:
-            raise ValueError(
-                f"Недостаточно средств: доступно {self.balance:.4f} {self.currency_code}, "
-                f"требуется {amount:.4f} {self.currency_code}"
+            raise InsufficientFundsError(
+                available=self.balance,
+                required=amount,
+                code=self.currency_code,
             )
         self.balance = self.balance - amount
 

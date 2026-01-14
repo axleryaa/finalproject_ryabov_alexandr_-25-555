@@ -180,6 +180,12 @@ def validate_currency_code(code: str) -> str:
     if not isinstance(code, str) or not code.strip():
         raise ValueError("currency_code должен быть непустой строкой")
     code = code.strip().upper()
+    if " " in code:
+        raise ValueError("currency_code не должен содержать пробелы")
+    if not (2 <= len(code) <= 5):
+        raise ValueError("currency_code должен быть длиной 2–5 символов")
+    if not code.isalnum():
+        raise ValueError("currency_code должен содержать только буквы/цифры")
     return code
 
 

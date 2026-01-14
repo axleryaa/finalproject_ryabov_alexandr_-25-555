@@ -2,12 +2,12 @@
 name = "valutatrade-hub"
 version = "0.1.0"
 description = "CLI платформа для отслеживания и симуляции торговли валютами (учебный проект)."
-authors = ["Student <student@example.com>"]
+authors = ["alexander.ryabov02@mail.ru"]
 readme = "README.md"
 packages = [{ include = "valutatrade_hub" }]
 
 [tool.poetry.dependencies]
-python = "^3.11"
+python = "^3.12"
 
 [tool.poetry.group.dev.dependencies]
 ruff = "^0.9.2"
@@ -15,9 +15,19 @@ ruff = "^0.9.2"
 [tool.poetry.scripts]
 project = "valutatrade_hub.cli.interface:main"
 
+[tool.valutatrade]
+data_dir = "data"
+rates_ttl_seconds = 300
+default_base_currency = "USD"
+initial_usd_balance = 10000.0
+logs_dir = "logs"
+log_level = "INFO"
+log_max_bytes = 1048576
+log_backup_count = 5
+
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]

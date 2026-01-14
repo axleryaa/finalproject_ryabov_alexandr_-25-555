@@ -11,27 +11,27 @@ Persistence is implemented using local JSON files under `data/`.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-from pathlib import Path
+from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
 
-from .models import Portfolio, User
+from .currencies import get_currency
+from .exceptions import ApiRequestError, InsufficientFundsError
+from .models import Portfolio, TradeResult, User
+from ..decorators import log_action
+from ..infra.database import DatabaseManager
+from ..infra.settings import SettingsLoader
 from .utils import (
     RateInfo,
-    data_dir,
-    ensure_data_files_exist,
     format_dt,
     generate_salt,
     is_rate_fresh,
     now_utc,
     parse_dt,
     pseudo_hash_password,
-    read_json,
     validate_amount,
     validate_currency_code,
     validate_password,
     validate_username,
-    write_json,
 )
 
 
@@ -39,8 +39,6 @@ USERS_FILE = "users.json"
 PORTFOLIOS_FILE = "portfolios.json"
 RATES_FILE = "rates.json"
 SESSION_FILE = "session.json"
-
-INITIAL_USD_BALANCE = 10_000.0
 
 STUB_RATES_USD: dict[str, float] = {
     "USD_USD": 1.0,
@@ -50,25 +48,9 @@ STUB_RATES_USD: dict[str, float] = {
     "ETH_USD": 3720.00,
 }
 
-
-def _users_path() -> Path:
-    """Return path to users.json."""
-    return data_dir() / USERS_FILE
-
-
-def _portfolios_path() -> Path:
-    """Return path to portfolios.json."""
-    return data_dir() / PORTFOLIOS_FILE
-
-
-def _rates_path() -> Path:
-    """Return path to rates.json."""
-    return data_dir() / RATES_FILE
-
-
-def _session_path() -> Path:
-    """Return path to session.json."""
-    return data_dir() / SESSION_FILE
+def _seconds(value: int) -> timedelta:
+    """Convert seconds int to timedelta."""
+    return timedelta(seconds=int(value))
 
 
 def _load_users_raw() -> list[dict]:
@@ -77,9 +59,8 @@ def _load_users_raw() -> list[dict]:
     Returns:
         list[dict]: Users list (possibly empty).
     """
-    ensure_data_files_exist()
-    data = read_json(_users_path())
-    return data or []
+    db = DatabaseManager()
+    return db.read(USERS_FILE, default=[])
 
 
 def _save_users_raw(users: list[dict]) -> None:
@@ -88,7 +69,7 @@ def _save_users_raw(users: list[dict]) -> None:
     Args:
         users: Users list to persist.
     """
-    write_json(_users_path(), users)
+    DatabaseManager().write(USERS_FILE, users)
 
 
 def _load_portfolios_raw() -> list[dict]:
@@ -97,9 +78,7 @@ def _load_portfolios_raw() -> list[dict]:
     Returns:
         list[dict]: Portfolios list (possibly empty).
     """
-    ensure_data_files_exist()
-    data = read_json(_portfolios_path())
-    return data or []
+    return DatabaseManager().read(PORTFOLIOS_FILE, default=[])
 
 
 def _save_portfolios_raw(portfolios: list[dict]) -> None:
@@ -108,7 +87,7 @@ def _save_portfolios_raw(portfolios: list[dict]) -> None:
     Args:
         portfolios: Portfolios list to persist.
     """
-    write_json(_portfolios_path(), portfolios)
+    DatabaseManager().write(PORTFOLIOS_FILE, portfolios)
 
 
 def _load_rates_raw() -> dict:
@@ -117,9 +96,7 @@ def _load_rates_raw() -> dict:
     Returns:
         dict: Rates dict (possibly empty).
     """
-    ensure_data_files_exist()
-    data = read_json(_rates_path())
-    return data or {}
+    return DatabaseManager().read(RATES_FILE, default={})
 
 
 def _save_rates_raw(rates: dict) -> None:
@@ -128,7 +105,7 @@ def _save_rates_raw(rates: dict) -> None:
     Args:
         rates: Rates dict to persist.
     """
-    write_json(_rates_path(), rates)
+    DatabaseManager().write(RATES_FILE, rates)
 
 
 def _load_session_raw() -> Optional[dict]:
@@ -137,7 +114,7 @@ def _load_session_raw() -> Optional[dict]:
     Returns:
         dict | None: Session dict if exists.
     """
-    data = read_json(_session_path())
+    data = DatabaseManager().read(SESSION_FILE, default=None)
     if not data:
         return None
     return data
@@ -149,14 +126,12 @@ def _save_session_raw(session: dict) -> None:
     Args:
         session: Session dict to persist.
     """
-    write_json(_session_path(), session)
+    DatabaseManager().write(SESSION_FILE, session)
 
 
 def _clear_session() -> None:
     """Remove session file if it exists."""
-    path = _session_path()
-    if path.exists():
-        path.unlink(missing_ok=True)
+    DatabaseManager().write(SESSION_FILE, {})
 
 
 def _find_user_by_username(users: list[dict], username: str) -> Optional[dict]:
@@ -225,6 +200,7 @@ def require_login() -> int:
     return user_id
 
 
+@log_action("REGISTER")
 def register(username: str, password: str) -> str:
     """Register a new user and create an initial portfolio.
 
@@ -260,13 +236,19 @@ def register(username: str, password: str) -> str:
     users.append(user.to_json())
     _save_users_raw(users)
 
+    settings = SettingsLoader()
+    base_currency = settings.default_base_currency()
+    get_currency(base_currency)
+    initial_balance = settings.initial_usd_balance()
+
     portfolios = _load_portfolios_raw()
-    portfolios.append({"user_id": user_id, "wallets": {"USD": {"balance": INITIAL_USD_BALANCE}}})
+    portfolios.append({"user_id": user_id, "wallets": {base_currency: {"balance": initial_balance}}})
     _save_portfolios_raw(portfolios)
 
     return f"Пользователь '{username}' зарегистрирован (id={user_id}). Войдите: login --username {username} --password ****"
 
 
+@log_action("LOGIN")
 def login(username: str, password: str) -> str:
     """Log in user and persist session.
 
@@ -416,27 +398,32 @@ def get_rate(frm: str, to: str) -> RateInfo:
         RateInfo: Rate and update timestamp.
 
     Raises:
-        ValueError: If rate is not available.
+        CurrencyNotFoundError: If currency code is not registered.
+        ApiRequestError: If rate is not available or update failed.
     """
     frm = validate_currency_code(frm)
     to = validate_currency_code(to)
+    get_currency(frm)
+    get_currency(to)
 
     if frm == to:
         return RateInfo(rate=1.0, updated_at=now_utc())
 
     rates_raw = _load_rates_raw()
+    settings = SettingsLoader()
+    ttl = max(0, settings.rates_ttl_seconds())
 
     cached = _extract_rate(rates_raw, frm, to)
-    if cached and is_rate_fresh(cached.updated_at):
+    if cached and is_rate_fresh(cached.updated_at, max_age=_seconds(ttl)):
         return cached
 
     inv_cached = _extract_rate(rates_raw, to, frm)
-    if inv_cached and is_rate_fresh(inv_cached.updated_at) and inv_cached.rate != 0:
+    if inv_cached and is_rate_fresh(inv_cached.updated_at, max_age=_seconds(ttl)) and inv_cached.rate != 0:
         return RateInfo(rate=1.0 / inv_cached.rate, updated_at=inv_cached.updated_at)
 
     rate = _resolve_rate_with_stub(frm, to)
     if rate is None:
-        raise ValueError(f"Курс {frm}→{to} недоступен. Повторите попытку позже.")
+        raise ApiRequestError(f"Курс {frm}->{to} недоступен")
 
     updated_at = now_utc()
     _set_rate(rates_raw, frm, to, rate, updated_at)
@@ -462,6 +449,7 @@ def show_portfolio(base_currency: str = "USD") -> str:
         ValueError: If user is not logged in or base currency is invalid.
     """
     base_currency = validate_currency_code(base_currency)
+    get_currency(base_currency)
     portfolio = get_current_portfolio()
 
     wallets = portfolio.wallets
@@ -487,7 +475,8 @@ def show_portfolio(base_currency: str = "USD") -> str:
     return "\n".join(lines)
 
 
-def buy(currency: str, amount: Any, base_currency: str = "USD") -> str:
+@log_action("BUY", verbose=True)
+def buy(currency: str, amount: Any, base_currency: str = "USD") -> TradeResult:
     """Buy currency using base currency funds.
 
     Buying increases `currency` wallet balance and decreases `base_currency` wallet balance
@@ -499,13 +488,15 @@ def buy(currency: str, amount: Any, base_currency: str = "USD") -> str:
         base_currency: Base currency to pay with (default USD).
 
     Returns:
-        str: Human-readable trade summary.
+        TradeResult: Trade summary object.
 
     Raises:
         ValueError: If not logged in, invalid input, rate unavailable, or insufficient funds.
     """
     currency = validate_currency_code(currency)
     base_currency = validate_currency_code(base_currency)
+    get_currency(currency)
+    get_currency(base_currency)
     amount_f = validate_amount(amount)
 
     portfolio = get_current_portfolio()
@@ -526,29 +517,26 @@ def buy(currency: str, amount: Any, base_currency: str = "USD") -> str:
 
     if cost > 0:
         if usd_wallet.balance < cost:
-            raise ValueError(
-                f"Недостаточно средств в {base_currency}: доступно {usd_wallet.balance:.2f}, "
-                f"требуется {cost:.2f}"
-            )
+            raise InsufficientFundsError(available=usd_wallet.balance, required=cost, code=base_currency)
         usd_wallet.withdraw(cost)
     wallet.deposit(amount_f)
 
     save_portfolio(portfolio)
 
     after = wallet.balance
-    lines = [
-        f"Покупка выполнена: {amount_f:.4f} {currency} по курсу {rate_info.rate:,.2f} {base_currency}/{currency}".replace(
-            ",", " "
-        ),
-        "Изменения в портфеле:",
-        f"- {currency}: было {before:.4f} -> стало {after:.4f}",
-        f"Оценочная стоимость покупки: {cost:,.2f} {base_currency}".replace(",", " "),
-        f"{base_currency}: было {usd_before:,.2f} -> стало {usd_wallet.balance:,.2f}".replace(",", " "),
-    ]
-    return "\n".join(lines)
+    return TradeResult(
+        currency=currency,
+        amount=amount_f,
+        rate=rate_info.rate,
+        base_currency=base_currency,
+        wallet_before=before,
+        wallet_after=after,
+        estimated_base_value=cost,
+    )
 
 
-def sell(currency: str, amount: Any, base_currency: str = "USD") -> str:
+@log_action("SELL", verbose=True)
+def sell(currency: str, amount: Any, base_currency: str = "USD") -> TradeResult:
     """Sell currency and receive base currency funds.
 
     Selling decreases `currency` wallet balance and increases `base_currency` wallet balance
@@ -560,13 +548,34 @@ def sell(currency: str, amount: Any, base_currency: str = "USD") -> str:
         base_currency: Base currency to receive (default USD).
 
     Returns:
-        str: Human-readable trade summary.
+        TradeResult: Trade summary object.
+
+    Raises:
+        ValueError: If not logged in or wallet is missing.
+        InsufficientFundsError: If there are not enough funds.
+        CurrencyNotFoundError: If currency code is not registered.
+        ApiRequestError: If rate is unavailable.
+    """
+    """Sell currency and receive base currency funds.
+
+    Selling decreases `currency` wallet balance and increases `base_currency` wallet balance
+    by `amount * rate`.
+
+    Args:
+        currency: Currency code to sell.
+        amount: Amount of currency to sell (> 0).
+        base_currency: Base currency to receive (default USD).
+
+    Returns:
+        TradeResult: Trade summary object.
 
     Raises:
         ValueError: If not logged in, invalid input, wallet missing, insufficient funds, or rate unavailable.
     """
     currency = validate_currency_code(currency)
     base_currency = validate_currency_code(base_currency)
+    get_currency(currency)
+    get_currency(base_currency)
     amount_f = validate_amount(amount)
 
     portfolio = get_current_portfolio()
@@ -592,16 +601,15 @@ def sell(currency: str, amount: Any, base_currency: str = "USD") -> str:
     save_portfolio(portfolio)
 
     after = wallet.balance
-    lines = [
-        f"Продажа выполнена: {amount_f:.4f} {currency} по курсу {rate_info.rate:,.2f} {base_currency}/{currency}".replace(
-            ",", " "
-        ),
-        "Изменения в портфеле:",
-        f"- {currency}: было {before:.4f} -> стало {after:.4f}",
-        f"Оценочная выручка: {revenue:,.2f} {base_currency}".replace(",", " "),
-        f"{base_currency}: было {usd_before:,.2f} -> стало {usd_wallet.balance:,.2f}".replace(",", " "),
-    ]
-    return "\n".join(lines)
+    return TradeResult(
+        currency=currency,
+        amount=amount_f,
+        rate=rate_info.rate,
+        base_currency=base_currency,
+        wallet_before=before,
+        wallet_after=after,
+        estimated_base_value=revenue,
+    )
 
 
 def get_rate_text(frm: str, to: str) -> str:
